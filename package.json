@@ -1,0 +1,18 @@
+{
+  "name": "auth-bgyato",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Cuenta bgyato: proveedor de identidad (OpenID Connect) para todos mis proyectos",
+  "scripts": {
+    "install:all": "npm install && npm install --prefix server && npm install --prefix client",
+    "dev": "concurrently -k -n auth-api,auth-ui -c magenta,cyan \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
+    "build": "npm run build --prefix client",
+    "start": "npm start --prefix server",
+    "hash-password": "node server/scripts/hash-password.js",
+    "create-app": "npm run create-app --prefix server --",
+    "import-panel": "npm run import-panel --prefix server --"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

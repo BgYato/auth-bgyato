@@ -1,0 +1,115 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { HttpError, parseId, validate } from '../../lib/http.js';
+import { audit } from '../audit/audit.js';
+import { issueSession, sessionInfo } from '../auth/auth.js';
+import { devicesRepo, trustDays } from '../auth/devices.js';
+import { accountChangeAlert, knownDevices } from '../auth/alerts.js';
+import { backchannelLogout } from '../identity/backchannel.js';
+import { resendChallenge, startChallenge, verifyChallenge } from '../auth/otp.js';
+import { emailSchema, hashPassword, passwordSchema, publicUser, usersRepo, verifyPassword } from './users.repo.js';
+
+/** Gestión de la cuenta propia (cualquier rol). */
+export const accountRouter = Router();
+
+accountRouter.get('/', (req, res) => res.json(publicUser(req.account)));
+
+accountRouter.put('/profile', (req, res) => {
+  const data = validate(z.object({
+    name: z.string().trim().max(80).default(''),
+    email: emailSchema,
+  }), req.body);
+  const emailChanged = (data.email ?? null) !== (req.account.email ?? null);
+  // Si cambia el correo, la verificación en dos pasos debe confirmarse de nuevo
+  usersRepo.update(req.account.id, { ...data, ...(emailChanged ? { otpEnabled: false, emailVerified: false } : {}) });
+  if (emailChanged && req.account.email) accountChangeAlert(req.account, 'email_changed', { req, to: req.account.email }); // aviso al correo ANTERIOR
+  audit(req, 'account.profile', req.user, emailChanged ? `correo: ${data.email ?? '(ninguno)'}` : null);
+  res.json(sessionInfo(usersRepo.get(req.account.id)));
+});
+
+accountRouter.put('/password', async (req, res) => {
+  const { currentPassword, newPassword } = validate(z.object({
+    currentPassword: z.string().min(1, 'Requerido'),
+    newPassword: passwordSchema,
+  }), req.body);
+  if (!(await verifyPassword(currentPassword, req.account.passwordHash))) {
+    throw new HttpError(400, 'La contraseña actual no es correcta', { currentPassword: 'Incorrecta' });
+  }
+  if (currentPassword === newPassword) throw new HttpError(400, 'La nueva contraseña debe ser distinta', { newPassword: 'Debe ser distinta a la actual' });
+  if (newPassword.toLowerCase().includes(req.account.username.toLowerCase())) {
+    throw new HttpError(400, 'La contraseña no puede contener tu usuario', { newPassword: 'No puede contener tu usuario' });
+  }
+  usersRepo.setPassword(req.account.id, await hashPassword(newPassword), false);
+  const fresh = usersRepo.get(req.account.id);
+  await issueSession(res, fresh); // las demás sesiones quedan invalidadas
+  backchannelLogout(req.account.id, { reason: 'contraseña cambiada', actor: req });
+  accountChangeAlert(fresh, 'password_changed', { req });
+  audit(req, 'account.password');
+  res.json(sessionInfo(fresh));
+});
+
+// ---- Verificación en dos pasos por correo ----
+accountRouter.post('/otp/start', async (req, res) => {
+  if (!req.account.email) throw new HttpError(400, 'Primero agrega un correo a tu perfil');
+  res.json(await startChallenge({ user: req.account, email: req.account.email, purpose: 'enable_otp' }));
+});
+
+accountRouter.post('/otp/resend', async (req, res) => {
+  const { challengeId } = validate(z.object({ challengeId: z.string().min(10) }), req.body);
+  res.json(await resendChallenge(challengeId, 'enable_otp', usersRepo.get));
+});
+
+accountRouter.post('/otp/confirm', (req, res) => {
+  const { challengeId, code } = validate(z.object({
+    challengeId: z.string().min(10),
+    code: z.string().trim().regex(/^\d{6}$/, 'El código tiene 6 dígitos'),
+  }), req.body);
+  const { userId } = verifyChallenge(challengeId, code, 'enable_otp');
+  if (userId !== req.account.id) throw new HttpError(400, 'Código no válido para esta cuenta');
+  // El código llegó al buzón: el correo queda verificado
+  usersRepo.update(req.account.id, { otpEnabled: true, emailVerified: true });
+  audit(req, 'account.otp_enabled');
+  res.json(sessionInfo(usersRepo.get(req.account.id)));
+});
+
+accountRouter.post('/otp/disable', async (req, res) => {
+  const { password } = validate(z.object({ password: z.string().min(1, 'Requerido') }), req.body);
+  if (!(await verifyPassword(password, req.account.passwordHash))) throw new HttpError(400, 'Contraseña incorrecta', { password: 'Incorrecta' });
+  usersRepo.update(req.account.id, { otpEnabled: false });
+  accountChangeAlert(req.account, 'otp_disabled', { req });
+  audit(req, 'account.otp_disabled');
+  res.json(sessionInfo(usersRepo.get(req.account.id)));
+});
+
+accountRouter.post('/sessions/revoke', async (req, res) => {
+  usersRepo.revokeSessions(req.account.id);
+  await issueSession(res, usersRepo.get(req.account.id)); // mantiene la sesión actual
+  backchannelLogout(req.account.id, { reason: 'el usuario cerró sus sesiones', actor: req });
+  audit(req, 'account.sessions_revoked');
+  res.json({ ok: true });
+});
+
+// ---- Dispositivos de confianza ----
+accountRouter.get('/devices', (req, res) => {
+  res.json({ trustDays: trustDays(), devices: devicesRepo.list(req.account.id, req) });
+});
+
+accountRouter.delete('/devices/:id', (req, res) => {
+  if (!devicesRepo.remove(req.account.id, parseId(req.params.id))) throw new HttpError(404, 'Dispositivo no encontrado');
+  audit(req, 'account.device_revoked');
+  res.json({ trustDays: trustDays(), devices: devicesRepo.list(req.account.id, req) });
+});
+
+accountRouter.delete('/devices', (req, res) => {
+  const n = devicesRepo.removeAll(req.account.id);
+  audit(req, 'account.device_revoked', null, `${n} dispositivo(s)`);
+  res.json({ trustDays: trustDays(), devices: [] });
+});
+
+// ---- Dispositivos donde se ha iniciado sesión ----
+accountRouter.get('/known-devices', (req, res) => res.json(knownDevices.list(req.account.id, req)));
+
+accountRouter.delete('/known-devices/:id', (req, res) => {
+  if (!knownDevices.remove(req.account.id, parseId(req.params.id))) throw new HttpError(404, 'Dispositivo no encontrado');
+  res.json(knownDevices.list(req.account.id, req));
+});

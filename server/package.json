@@ -1,0 +1,21 @@
+{
+  "name": "auth-bgyato-server",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --disable-warning=ExperimentalWarning --env-file-if-exists=../.env src/index.js",
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=../.env src/index.js",
+    "create-app": "node --disable-warning=ExperimentalWarning --env-file-if-exists=../.env scripts/create-app.js",
+    "import-panel": "node --disable-warning=ExperimentalWarning --env-file-if-exists=../.env scripts/import-panel.js",
+    "recover-superadmin": "node --disable-warning=ExperimentalWarning --env-file-if-exists=../.env scripts/recover-superadmin.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "express": "^5.3.0",
+    "jose": "^6.2.18",
+    "nodemailer": "^10.6.0",
+    "zod": "^4.6.7"
+  }
+}

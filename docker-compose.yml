@@ -1,0 +1,30 @@
+name: auth-bgyato
+
+services:
+  auth:
+    build: .
+    image: auth-bgyato:latest
+    container_name: auth-bgyato
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: 3002
+      DB_FILE: /data/auth.db
+    # Solo en localhost del servidor: el acceso público entra por Cloudflare Tunnel.
+    ports:
+      - "127.0.0.1:3002:3002"
+    volumes:
+      - auth-data:/data
+    networks:
+      - cloudflare-tunnel
+
+volumes:
+  auth-data:
+    # Conserva el nombre histórico del volumen al migrar a este host.
+    name: bgyato-auth_auth-data
+
+networks:
+  cloudflare-tunnel:
+    external: true
+    name: cloudflare-tunnel
