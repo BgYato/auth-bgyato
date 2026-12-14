@@ -11,17 +11,19 @@ import { appAccess, appsRepo, verifySecret } from './apps.repo.js';
 import { jwks, SIGNING_ALG, signingKey } from './keys.js';
 import { syncIfStale } from './roles-sync.js';
 import { backchannelLogout, recordAppLogin } from './backchannel.js';
+import { consumeRefreshToken, issueRefreshToken, revokeRefreshToken } from './refresh.js';
 
 /**
  * Proveedor OpenID Connect (subconjunto):
  *   - Authorization Code + PKCE (S256)
+ *   - Refresh tokens rotativos con el scope offline_access, y revocación (RFC 7009)
  *   - id_token y access_token JWT firmados con RS256 (claves en /oauth/jwks)
  *   - userinfo, descubrimiento y cierre de sesión
  */
 const log = logger('oidc');
 const CODE_TTL_MS = 60_000;
 const TOKEN_TTL_S = 3600;
-const SCOPES = ['openid', 'profile', 'email'];
+const SCOPES = ['openid', 'profile', 'email', 'offline_access'];
 
 const issuer = () => appSettings.publicUrl();
 const sha256b64url = (s) => crypto.createHash('sha256').update(s).digest('base64url');
@@ -68,11 +70,13 @@ oidcRouter.get('/.well-known/openid-configuration', cors, (_req, res) => {
     userinfo_endpoint: `${iss}/oauth/userinfo`,
     jwks_uri: `${iss}/oauth/jwks`,
     end_session_endpoint: `${iss}/oauth/logout`,
+    revocation_endpoint: `${iss}/oauth/revoke`,
+    revocation_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'none'],
     prompt_values_supported: ['none', 'login', 'create'],
     backchannel_logout_supported: true,
     backchannel_logout_session_supported: false,
     response_types_supported: ['code'],
-    grant_types_supported: ['authorization_code'],
+    grant_types_supported: ['authorization_code', 'refresh_token'],
     subject_types_supported: ['public'],
     id_token_signing_alg_values_supported: [SIGNING_ALG],
     scopes_supported: SCOPES,
@@ -133,9 +137,51 @@ function clientCredentials(req) {
   const basic = /^Basic\s+(.+)$/i.exec(req.headers.authorization ?? '');
   if (basic) {
     const [id, secret = ''] = Buffer.from(basic[1], 'base64').toString('utf8').split(':');
-    return { clientId: decodeURIComponent(id), clientSecret: decodeURIComponent(secret) };
+    try {
+      return { clientId: decodeURIComponent(id), clientSecret: decodeURIComponent(secret) };
+    } catch {
+      return { clientId: null, clientSecret: null }; // codificación inválida = cliente desconocido
+    }
   }
   return { clientId: req.body?.client_id, clientSecret: req.body?.client_secret };
+}
+
+/** App autenticada (secreto si es confidencial; los públicos solo se identifican), o null. */
+function authenticateClient(req) {
+  const { clientId, clientSecret } = clientCredentials(req);
+  const app = appsRepo.getByClientId(clientId);
+  if (!app || !app.enabled) return null;
+  if (app.clientType === 'confidential' && !verifySecret(clientSecret, app.clientSecretHash)) return null;
+  return app;
+}
+
+/** id_token + access_token (+ refresh_token si se concedió offline_access). */
+async function issueTokens({ app, user, access, scopes, authTime, nonce = null, family = undefined, refreshScopes = scopes }) {
+  const { key, kid } = signingKey();
+  const now = Math.floor(Date.now() / 1000);
+  const claims = userClaims(user, scopes, access.roles);
+  const scope = scopes.join(' ');
+
+  const idToken = await new SignJWT({ ...claims, auth_time: authTime, ...(nonce ? { nonce } : {}) })
+    .setProtectedHeader({ alg: SIGNING_ALG, kid, typ: 'JWT' })
+    .setIssuer(issuer()).setAudience(app.clientId).setSubject(claims.sub)
+    .setIssuedAt(now).setExpirationTime(now + TOKEN_TTL_S)
+    .sign(key);
+
+  const accessToken = await new SignJWT({ scope, client_id: app.clientId, roles: claims.roles })
+    .setProtectedHeader({ alg: SIGNING_ALG, kid, typ: 'at+jwt' })
+    .setIssuer(issuer()).setAudience(app.clientId).setSubject(claims.sub)
+    .setJti(crypto.randomUUID()).setIssuedAt(now).setExpirationTime(now + TOKEN_TTL_S)
+    .sign(key);
+
+  const refreshToken = refreshScopes.includes('offline_access')
+    ? issueRefreshToken({ appId: app.id, userId: user.id, scope: refreshScopes.join(' '), authTime, sessionVersion: user.sessionVersion, family })
+    : null;
+
+  return {
+    access_token: accessToken, token_type: 'Bearer', expires_in: TOKEN_TTL_S, id_token: idToken, scope,
+    ...(refreshToken ? { refresh_token: refreshToken } : {}),
+  };
 }
 
 oidcRouter.post('/oauth/token', cors, express.urlencoded({ extended: false }), express.json(), async (req, res) => {
@@ -143,13 +189,11 @@ oidcRouter.post('/oauth/token', cors, express.urlencoded({ extended: false }), e
   res.setHeader('Pragma', 'no-cache');
   const fail = (status, error, description) => res.status(status).json({ error, error_description: description });
 
-  const { clientId, clientSecret } = clientCredentials(req);
-  const app = appsRepo.getByClientId(clientId);
-  if (!app || !app.enabled) return fail(401, 'invalid_client', 'Aplicación desconocida o deshabilitada');
-  if (app.clientType === 'confidential' && !verifySecret(clientSecret, app.clientSecretHash)) {
-    return fail(401, 'invalid_client', 'Credenciales de la aplicación inválidas');
-  }
-  if (req.body?.grant_type !== 'authorization_code') return fail(400, 'unsupported_grant_type', 'Solo authorization_code');
+  const app = authenticateClient(req);
+  if (!app) return fail(401, 'invalid_client', 'Aplicación desconocida, deshabilitada o con credenciales inválidas');
+  const grant = req.body?.grant_type;
+  if (grant === 'refresh_token') return refreshGrant(req, res, app, fail);
+  if (grant !== 'authorization_code') return fail(400, 'unsupported_grant_type', 'Solo authorization_code y refresh_token');
 
   // Consumo atómico: un código solo sirve una vez
   const row = db.prepare(`UPDATE oauth_codes SET consumed_at = ? WHERE code_hash = ? AND consumed_at IS NULL AND expires_at > ? RETURNING *`)
@@ -165,31 +209,54 @@ oidcRouter.post('/oauth/token', cors, express.urlencoded({ extended: false }), e
   const access = appAccess(user, app);
   if (!access.allowed) return fail(400, 'invalid_grant', 'El usuario no tiene acceso a esta aplicación');
 
-  const scopes = row.scope.split(' ');
-  const { key, kid } = signingKey();
-  const now = Math.floor(Date.now() / 1000);
-  const claims = userClaims(user, scopes, access.roles);
-
-  const idToken = await new SignJWT({ ...claims, auth_time: row.auth_time, ...(row.nonce ? { nonce: row.nonce } : {}) })
-    .setProtectedHeader({ alg: SIGNING_ALG, kid, typ: 'JWT' })
-    .setIssuer(issuer()).setAudience(app.clientId).setSubject(claims.sub)
-    .setIssuedAt(now).setExpirationTime(now + TOKEN_TTL_S)
-    .sign(key);
-
-  const accessToken = await new SignJWT({ scope: row.scope, client_id: app.clientId, roles: claims.roles })
-    .setProtectedHeader({ alg: SIGNING_ALG, kid, typ: 'at+jwt' })
-    .setIssuer(issuer()).setAudience(app.clientId).setSubject(claims.sub)
-    .setJti(crypto.randomUUID()).setIssuedAt(now).setExpirationTime(now + TOKEN_TTL_S)
-    .sign(key);
+  const tokens = await issueTokens({ app, user, access, scopes: row.scope.split(' '), authTime: row.auth_time, nonce: row.nonce });
 
   appsRepo.touch(app.id);
   usersRepo.touchLogin(user.id);
   recordAppLogin(user.id, app.id);
   syncIfStale(app, 10 * 60_000); // roles nuevos de la app aparecen sin esperar al día siguiente
   audit({ user: user.username, headers: req.headers, ip: req.ip }, 'oauth.login', app.name, access.roles.length ? `roles: ${access.roles.join(', ')}` : null);
-  log.info(`Token emitido para ${user.username} → ${app.name}`);
+  log.info(`Token emitido para ${user.username} → ${app.name}${tokens.refresh_token ? ' (con refresh token)' : ''}`);
+  res.json(tokens);
+});
 
-  res.json({ access_token: accessToken, token_type: 'Bearer', expires_in: TOKEN_TTL_S, id_token: idToken, scope: row.scope });
+/** grant_type=refresh_token: rota el token y vuelve a comprobar usuario, contraseña y acceso. */
+async function refreshGrant(req, res, app, fail) {
+  const result = consumeRefreshToken(String(req.body.refresh_token ?? ''), app.id);
+  if (!result) return fail(400, 'invalid_grant', 'Refresh token inválido, vencido o revocado');
+  if (result.reused) {
+    const owner = usersRepo.get(result.row.user_id);
+    audit({ user: owner?.username, headers: req.headers, ip: req.ip }, 'oauth.refresh_reused', app.name, 'Se revocó la sesión de la app por seguridad');
+    return fail(400, 'invalid_grant', 'Refresh token ya usado: la sesión se cerró por seguridad');
+  }
+  const row = result;
+  const user = usersRepo.get(row.user_id);
+  // Cambiar la contraseña o "cerrar sesiones" sube session_version: los tokens anteriores dejan de valer.
+  if (!user?.active || user.sessionVersion !== row.session_version) return fail(400, 'invalid_grant', 'La sesión ya no es válida');
+  const access = appAccess(user, app);
+  if (!access.allowed) return fail(400, 'invalid_grant', 'El usuario ya no tiene acceso a esta aplicación');
+
+  // Se puede pedir un subconjunto de los scopes concedidos, nunca más (RFC 6749 §6).
+  const granted = row.scope.split(' ');
+  const requested = req.body.scope ? String(req.body.scope).split(' ').filter(Boolean) : granted;
+  if (requested.some((sc) => !granted.includes(sc))) return fail(400, 'invalid_scope', 'Se pidió un scope que no se había concedido');
+  // Los tokens llevan lo pedido; el refresh token nuevo conserva todo lo concedido.
+  const tokens = await issueTokens({
+    app, user, access, scopes: requested, refreshScopes: granted, authTime: row.auth_time,
+    family: { id: row.family_id, startedAt: row.family_started_at },
+  });
+  appsRepo.touch(app.id);
+  res.json(tokens);
+}
+
+// ---------------- Revocación (RFC 7009) ----------------
+oidcRouter.post('/oauth/revoke', cors, express.urlencoded({ extended: false }), express.json(), (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const app = authenticateClient(req);
+  if (!app) return res.status(401).json({ error: 'invalid_client', error_description: 'Credenciales de la aplicación inválidas' });
+  // Los access tokens son JWT de 1 h y no se pueden revocar: se responde 200 igual (RFC 7009 §2.2).
+  if (req.body?.token) revokeRefreshToken(String(req.body.token), app.id);
+  res.status(200).end();
 });
 
 // ---------------- Userinfo ----------------

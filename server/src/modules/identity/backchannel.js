@@ -5,6 +5,7 @@ import { logger } from '../../lib/logger.js';
 import { audit } from '../audit/audit.js';
 import { appSettings } from '../settings/settings.js';
 import { SIGNING_ALG, signingKey } from './keys.js';
+import { revokeUserRefreshTokens } from './refresh.js';
 
 /**
  * OpenID Connect Back-Channel Logout 1.0
@@ -58,6 +59,8 @@ async function notify(app, userId, reason) {
  * Se ejecuta en segundo plano: no retrasa la respuesta al usuario.
  */
 export function backchannelLogout(userId, { appId = null, reason = 'sesión cerrada', actor = null } = {}) {
+  // Las mismas razones que cierran la sesión en la app invalidan sus refresh tokens (aunque la app no tenga URL de aviso).
+  revokeUserRefreshTokens(userId, appId);
   const apps = db.prepare(`
     SELECT c.* FROM app_logins l JOIN oauth_clients c ON c.id = l.app_id
     WHERE l.user_id = ? AND c.enabled = 1 AND c.backchannel_logout_uri IS NOT NULL AND c.backchannel_logout_uri != ''

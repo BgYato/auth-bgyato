@@ -115,6 +115,12 @@ app.get('/auth/callback', async (req, res) => {
 });
 ```
 
+- **Sesiones largas (web que llama a su API con el access token, apps móviles y de escritorio):** agrega
+  `offline_access` al `scope` y recibirás un `refresh_token`. Cámbialo por tokens nuevos antes de que venza el
+  access token (1 h) con `grant_type=refresh_token` en `/oauth/token`. **Cada uso devuelve un refresh token
+  nuevo: guarda siempre el último**; si se presenta uno ya usado, auth cierra esa sesión entera por seguridad.
+  Duran 30 días sin uso (90 como máximo) y se invalidan al cerrar sesión, cambiar la contraseña, quitar el
+  acceso o desactivar al usuario. Para cerrar sesión desde la app, revócalo en `/oauth/revoke`.
 - Guarda en la base de datos de **tu app** solo lo propio (dispositivos, proyectos…) ligado a `sub`,
   el identificador estable del usuario. Nada de contraseñas.
 - `roles` incluye `superadmin` cuando eres tú: úsalo para darte acceso total en cada app.
@@ -212,6 +218,8 @@ configura `auth.bgyato.com` → `HTTP` → `auth-bgyato:3002`.
   y se eliminan al cambiar/restablecer la contraseña, al desactivar al usuario o con "Cerrar sesiones" desde Usuarios.
   Cada usuario los ve y los quita en *Perfil y seguridad*. La contraseña se sigue pidiendo siempre.
 - Tokens RS256 de 1 h, PKCE obligatorio en clientes públicos, URLs de retorno exactas (https o localhost).
+- Refresh tokens (solo con `offline_access`): opacos, guardados como hash, rotan en cada uso y su reuso revoca
+  toda la familia; atados a la app, a la versión de sesión del usuario y a su acceso vigente.
 - App autenticadora (TOTP, RFC 6238: SHA-1, 6 dígitos, 30 s, tolerancia de ±30 s):
   - El secreto se guarda cifrado (AES-256-GCM, clave derivada de `JWT_SECRET`; si cambias
     `JWT_SECRET`, cada usuario debe entrar con un código de recuperación o por correo y volver a configurarla).

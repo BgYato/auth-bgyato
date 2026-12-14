@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
+import { purgeRefreshTokens } from '../modules/identity/refresh.js';
 import { syncAllRoles } from '../modules/identity/roles-sync.js';
 import { appSettings } from '../modules/settings/settings.js';
 import { logger } from './logger.js';
@@ -28,6 +29,7 @@ function run() {
   const audits = db.prepare('DELETE FROM audit_log WHERE at < ?').run(now - 365 * DAY).changes;
   const mails = db.prepare('DELETE FROM email_log WHERE sent_at < ?').run(now - 90 * DAY).changes;
   db.prepare('DELETE FROM trusted_devices WHERE expires_at < ?').run(now);
+  const refresh = purgeRefreshTokens();
   db.exec('PRAGMA optimize');
   try {
     backupDatabase();
@@ -35,7 +37,7 @@ function run() {
     log.error(`Respaldo fallido: ${err.message}`);
   }
   syncAllRoles().catch(() => {});
-  log.info(`Limpieza: ${ch} códigos, ${codes} autorizaciones, ${audits} auditorías y ${mails} registros de correo antiguos`);
+  log.info(`Limpieza: ${ch} códigos, ${codes} autorizaciones, ${refresh} refresh tokens, ${audits} auditorías y ${mails} registros de correo antiguos`);
 }
 
 /** Primera ejecución a los 5 minutos de arrancar y luego cada 24 h. */

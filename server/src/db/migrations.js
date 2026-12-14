@@ -218,4 +218,30 @@ export const migrations = [
       CREATE INDEX idx_recovery_codes_user ON recovery_codes(user_id);
     `,
   },
+  {
+    version: 7,
+    name: 'refresh tokens rotativos (offline_access)',
+    sql: `
+      -- Cada uso entrega uno nuevo de la misma familia y marca el anterior como usado.
+      -- Presentar uno ya usado = posible robo: se revoca la familia entera.
+      CREATE TABLE oauth_refresh_tokens (
+        id                INTEGER PRIMARY KEY,
+        token_hash        TEXT    NOT NULL UNIQUE,
+        family_id         TEXT    NOT NULL,
+        family_started_at INTEGER NOT NULL,
+        app_id            INTEGER NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,
+        user_id           INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        scope             TEXT    NOT NULL,
+        auth_time         INTEGER,
+        -- users.session_version al emitirlo: cambiar la contraseña o cerrar sesiones lo invalida.
+        session_version   INTEGER NOT NULL,
+        created_at        INTEGER NOT NULL,
+        expires_at        INTEGER NOT NULL,
+        used_at           INTEGER,
+        revoked_at        INTEGER
+      );
+      CREATE INDEX idx_refresh_family ON oauth_refresh_tokens(family_id);
+      CREATE INDEX idx_refresh_user ON oauth_refresh_tokens(user_id, app_id);
+    `,
+  },
 ];

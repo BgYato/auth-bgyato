@@ -9,7 +9,7 @@
     "create-app": "node --disable-warning=ExperimentalWarning --env-file-if-exists=../.env scripts/create-app.js",
     "import-panel": "node --disable-warning=ExperimentalWarning --env-file-if-exists=../.env scripts/import-panel.js",
     "recover-superadmin": "node --disable-warning=ExperimentalWarning --env-file-if-exists=../.env scripts/recover-superadmin.js",
-    "test": "node --test --disable-warning=ExperimentalWarning"
+    "test": "node --test --disable-warning=ExperimentalWarning \"test/*.test.js\""
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
