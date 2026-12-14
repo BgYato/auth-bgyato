@@ -165,6 +165,19 @@ evento `http://schemas.openid.net/event/backchannel-logout`). La app lo verifica
 (issuer y audience = su `client_id`) y cierra las sesiones de ese `sub`. La plantilla `bgyato-app-template`
 y el panel ya lo implementan. Si usas Cloudflare Access en la app, deja esa ruta en *Bypass*.
 
+### Apps dentro de un iframe
+
+Una app puede mostrar otra en un iframe (Our Devices muestra el acceso remoto de MeshCentral) aunque la
+de dentro inicie sesión con Cuenta bgyato. Cuando el navegador indica que `/oauth/authorize` se carga en un
+iframe (`Sec-Fetch-Dest: iframe`):
+
+- **Con sesión**, redirige con el código como siempre, y esa respuesta solo la pueden enmarcar los orígenes
+  web de las apps activas (`frame-ancestors`, a partir de sus URL de retorno y de inicio).
+- **Sin sesión**, nunca muestra el login enmarcado (clickjacking): muestra un aviso con un enlace que abre el
+  login en una pestaña nueva. **Sin acceso a la app**, muestra el aviso "Sin acceso".
+
+El resto de páginas sigue con `X-Frame-Options: DENY`.
+
 | Endpoint | Ruta |
 |---|---|
 | Descubrimiento | `/.well-known/openid-configuration` |

@@ -43,6 +43,52 @@ function userClaims(user, scopes, roles) {
   return claims;
 }
 
+// ---------------- Dentro de un iframe ----------------
+// Una app puede abrir otra dentro de un iframe (Our Devices muestra el acceso remoto de MeshCentral) y
+// esa otra inicia sesión aquí. Con sesión activa, /oauth/authorize solo redirige: se permite enmarcarlo,
+// pero únicamente desde los orígenes de las apps registradas. Sin sesión nunca se muestra el login
+// enmarcado (clickjacking): se muestra un aviso que abre el login en una pestaña nueva.
+
+/** La navegación ocurre dentro de un iframe (lo dice el navegador, no la app). */
+const isFramed = (req) => ['iframe', 'frame'].includes(String(req.get('sec-fetch-dest') ?? ''));
+
+/** Orígenes web (http/https) de las apps activas: los únicos que pueden enmarcar /oauth/authorize. */
+function appOrigins() {
+  const origins = new Set();
+  for (const a of appsRepo.list()) {
+    if (!a.enabled) continue;
+    for (const uri of [...a.redirectUris, a.homeUrl].filter(Boolean)) {
+      try {
+        const url = new URL(uri);
+        if (url.protocol === 'https:' || url.protocol === 'http:') origins.add(url.origin);
+      } catch { /* URL nativa o inválida: no enmarca */ }
+    }
+  }
+  return [...origins];
+}
+
+function allowFraming(res) {
+  const origins = appOrigins();
+  res.removeHeader('X-Frame-Options');
+  res.setHeader('Content-Security-Policy',
+    `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors ${origins.length ? origins.join(' ') : "'none'"}`);
+}
+
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+/** Aviso mínimo para mostrar dentro del iframe; el enlace (si hay) abre en una pestaña nueva. */
+function framedNotice(res, status, { title, message, link }) {
+  const action = link
+    ? `<a href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.text)}</a>`
+    : '';
+  res.status(status).type('html').send(`<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f172a;color:#e2e8f0;font:15px/1.5 system-ui,sans-serif}
+main{max-width:26rem;padding:2rem;text-align:center}h1{font-size:1.15rem;margin:0 0 .5rem}p{color:#94a3b8;margin:0 0 1.25rem}
+a{display:inline-block;padding:.6rem 1.1rem;border-radius:.6rem;background:#2563eb;color:#fff;text-decoration:none;font-weight:600}</style>
+</head><body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p>${action}</main></body></html>`);
+}
+
 /** CORS solo para orígenes registrados en alguna app (clientes públicos tipo SPA). */
 function cors(req, res, next) {
   const origin = req.headers.origin;
@@ -99,6 +145,8 @@ oidcRouter.get('/oauth/authorize', async (req, res) => {
   if (!app || !app.enabled) return res.redirect(`/access-denied?reason=unknown_client`);
   if (!q.redirect_uri || !app.redirectUris.includes(String(q.redirect_uri))) return res.redirect(`/access-denied?reason=bad_redirect&app=${encodeURIComponent(app.name)}`);
 
+  const framed = isFramed(req);
+  if (framed) allowFraming(res);
   const back = (params) => res.redirect(withParams(String(q.redirect_uri), { ...params, state: q.state, iss: issuer() }));
   if (q.response_type !== 'code') return back({ error: 'unsupported_response_type' });
   const scopes = String(q.scope ?? '').split(' ').filter((s) => SCOPES.includes(s));
@@ -109,6 +157,13 @@ oidcRouter.get('/oauth/authorize', async (req, res) => {
   const session = await getSessionUser(req);
   if (!session || session.user.mustChangePassword) {
     if (q.prompt === 'none') return back({ error: 'login_required' });
+    if (framed) {
+      return framedNotice(res, 401, {
+        title: 'Inicia sesión en Cuenta bgyato',
+        message: `Para abrir ${app.name} aquí necesitas una sesión activa. Inicia sesión en una pestaña nueva y vuelve a intentarlo.`,
+        link: { href: `/login?continue=${encodeURIComponent(req.originalUrl)}`, text: 'Iniciar sesión' },
+      });
+    }
     // prompt=create (estándar OIDC): la app pide abrir directamente el registro
     const page = q.prompt === 'create' ? '/register' : '/login';
     const cont = req.originalUrl.replace(/([?&])prompt=create(&|$)/, (_m, a, b) => (b ? a : ''));
@@ -120,6 +175,9 @@ oidcRouter.get('/oauth/authorize', async (req, res) => {
   if (!access.allowed) {
     req.user = user.username;
     audit(req, 'oauth.denied', app.name);
+    if (framed) {
+      return framedNotice(res, 403, { title: 'Sin acceso', message: `Tu cuenta no tiene acceso a ${app.name}. Pide acceso al administrador.` });
+    }
     return res.redirect(`/access-denied?reason=no_access&app=${encodeURIComponent(app.name)}${app.homeUrl ? `&home=${encodeURIComponent(app.homeUrl)}` : ''}`);
   }
 
