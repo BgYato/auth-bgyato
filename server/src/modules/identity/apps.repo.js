@@ -4,17 +4,18 @@ import { db, camelize } from '../../db/index.js';
 import { HttpError } from '../../lib/http.js';
 import { optionalString } from '../../lib/validation.js';
 
-/** URL de retorno válida: https, o http solo para localhost (desarrollo). Sin fragmentos. */
+/** URL de retorno válida: https, localhost en desarrollo o esquema nativo reverse-DNS. */
 const redirectUri = z.string().trim().refine((v) => {
   try {
     const u = new URL(v);
-    if (u.hash) return false;
+    if (u.hash || u.username || u.password) return false;
     if (u.protocol === 'https:') return true;
-    return u.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(u.hostname);
+    if (u.protocol === 'http:') return ['localhost', '127.0.0.1'].includes(u.hostname);
+    return /^([a-z][a-z0-9-]*\.){2,}[a-z][a-z0-9+.-]*:$/i.test(u.protocol);
   } catch {
     return false;
   }
-}, 'Debe ser https:// (o http://localhost en desarrollo) y sin #');
+}, 'Debe ser https://, http://localhost en desarrollo o un esquema nativo reverse-DNS, sin #');
 
 const uriList = z.union([z.string(), z.array(z.string())])
   .transform((v) => (Array.isArray(v) ? v : v.split(/[\n,]+/)).map((s) => s.trim()).filter(Boolean))
@@ -65,6 +66,17 @@ export const appSchema = z.object({
   allowRegistration: z.boolean().default(false),
   enabled: z.boolean().default(true),
 }).superRefine((a, ctx) => {
+  const hasNativeRedirect = a.redirectUris.some((uri) => {
+    const protocol = new URL(uri).protocol;
+    return protocol !== 'http:' && protocol !== 'https:';
+  });
+  if (hasNativeRedirect && a.clientType !== 'public') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['clientType'],
+      message: 'Los redirect URI nativos requieren un cliente público con PKCE.',
+    });
+  }
   if (!a.rolesManifestUrl && a.roles.length && a.defaultRole && !a.roles.some((r) => r.key === a.defaultRole)) {
     ctx.addIssue({ code: 'custom', path: ['defaultRole'], message: 'Debe ser uno de los roles de la aplicación' });
   }

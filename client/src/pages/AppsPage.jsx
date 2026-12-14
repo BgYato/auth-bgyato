@@ -168,8 +168,8 @@ function AppFormModal({ app, onClose, onSaved }) {
           </p>
         </fieldset>
 
-        <Field label="URLs de retorno (redirect URI)" error={err('redirectUris')} hint="Una por línea. A dónde vuelve el usuario tras iniciar sesión.">
-          <textarea className="input mono" rows={3} value={form.redirectUris} onChange={set('redirectUris')} placeholder="https://dispositivos.bgyato.com/auth/callback" />
+        <Field label="URLs de retorno (redirect URI)" error={err('redirectUris')} hint="Una por línea. HTTPS para web; las apps nativas públicas pueden usar un esquema reverse-DNS.">
+          <textarea className="input mono" rows={3} value={form.redirectUris} onChange={set('redirectUris')} placeholder={'https://dispositivos.bgyato.com/oidc/callback\ncom.bgyato.ourdevicesmobile://oidc/callback'} />
         </Field>
         <Field label="URLs tras cerrar sesión (opcional)" error={err('postLogoutRedirectUris')} hint="Una por línea">
           <textarea className="input mono" rows={2} value={form.postLogoutRedirectUris} onChange={set('postLogoutRedirectUris')} placeholder="https://dispositivos.bgyato.com/" />

@@ -80,7 +80,9 @@ desde `server/`; toma la ruta de base de datos configurada en `.env` o la predet
    quién puede entrar (asignados o todos), **los roles que entiende la app** (p. ej. `admin, operador, viewer`)
    y el rol por defecto. Al asignar usuarios, el rol se elige de esa lista (no se puede asignar uno que la app no conozca). Activa *"Quien se registre desde esta app obtiene acceso"*
    si quieres que la app ofrezca "Crear cuenta".
-2. Copia el `client_id`, el **secreto (se muestra una sola vez)** y las variables de la pantalla *Integración*.
+   Para una app móvil pública que use PKCE, registra también sus URI nativas reverse-DNS exactas (por ejemplo
+   `com.bgyato.ourdevicesmobile://oidc/callback` y `com.bgyato.ourdevicesmobile://oidc/logout`).
+2. Copia el `client_id` y las variables de la pantalla *Integración*. Solo los clientes confidenciales usan un secreto; nunca incluyas uno en una SPA o app móvil.
 3. En la app usa cualquier librería OIDC con *Authorization Code + PKCE*:
 
 ```js
