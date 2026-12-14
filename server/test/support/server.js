@@ -35,6 +35,8 @@ export async function startServer({ password }) {
   });
   return {
     base,
+    /** Salida del servidor hasta ahora (sin SMTP, los códigos por correo se escriben aquí). */
+    logs: () => logs,
     async stop() {
       if (child.exitCode === null && child.signalCode === null) {
         await new Promise((resolve) => { child.once('exit', resolve); child.kill(); });

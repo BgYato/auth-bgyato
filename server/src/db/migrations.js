@@ -244,4 +244,28 @@ export const migrations = [
       CREATE INDEX idx_refresh_user ON oauth_refresh_tokens(user_id, app_id);
     `,
   },
+  {
+    version: 8,
+    name: 'códigos para confirmar el correo desde Mi cuenta',
+    sql: `
+      -- SQLite no permite cambiar un CHECK: se recrea la tabla con el propósito verify_email.
+      CREATE TABLE auth_challenges_new (
+        id            TEXT    PRIMARY KEY,
+        user_id       INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        email         TEXT    NOT NULL,
+        purpose       TEXT    NOT NULL CHECK (purpose IN ('login', 'enable_otp', 'register', 'reset_password', 'verify_email')),
+        code_hash     TEXT    NOT NULL,
+        payload       TEXT,
+        attempts      INTEGER NOT NULL DEFAULT 0,
+        expires_at    INTEGER NOT NULL,
+        last_sent_at  INTEGER NOT NULL,
+        consumed_at   INTEGER,
+        created_at    INTEGER NOT NULL
+      );
+      INSERT INTO auth_challenges_new SELECT id, user_id, email, purpose, code_hash, payload, attempts, expires_at, last_sent_at, consumed_at, created_at FROM auth_challenges;
+      DROP TABLE auth_challenges;
+      ALTER TABLE auth_challenges_new RENAME TO auth_challenges;
+      CREATE INDEX idx_challenges_user ON auth_challenges(user_id);
+    `,
+  },
 ];

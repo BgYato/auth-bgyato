@@ -30,6 +30,11 @@ const MESSAGES = {
     title: 'Activa la verificación en dos pasos',
     text: (name) => `Hola ${name},\n\nIngresa este código para confirmar tu correo y activar la verificación en dos pasos. Vence en 10 minutos.`,
   },
+  verify_email: {
+    subject: (code) => `${code} es tu código para confirmar tu correo`,
+    title: 'Confirma tu correo',
+    text: (name) => `Hola ${name},\n\nIngresa este código para confirmar que este correo es tuyo. Vence en 10 minutos.\n\nSi no fuiste tú, ignora este mensaje.`,
+  },
   register: {
     subject: (code) => `${code} es tu código para crear tu cuenta`,
     title: 'Confirma tu correo',

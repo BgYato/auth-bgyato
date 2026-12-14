@@ -52,6 +52,34 @@ accountRouter.put('/password', async (req, res) => {
   res.json(sessionInfo(fresh));
 });
 
+// ---- Confirmar el correo ----
+// Las apps conectadas (OIDC) solo confían en un correo verificado: sin esto, una cuenta creada por un
+// administrador o con el correo cambiado no tenía cómo confirmarlo sin activar la verificación en dos pasos.
+accountRouter.post('/email/verify/start', async (req, res) => {
+  if (!req.account.email) throw new HttpError(400, 'Primero agrega un correo a tu perfil');
+  if (req.account.emailVerified) throw new HttpError(400, 'Tu correo ya está confirmado');
+  res.json(await startChallenge({ user: req.account, email: req.account.email, purpose: 'verify_email' }));
+});
+
+accountRouter.post('/email/verify/resend', async (req, res) => {
+  const { challengeId } = validate(z.object({ challengeId: z.string().min(10) }), req.body);
+  res.json(await resendChallenge(challengeId, 'verify_email', usersRepo.get));
+});
+
+accountRouter.post('/email/verify/confirm', (req, res) => {
+  const { challengeId, code } = validate(z.object({
+    challengeId: z.string().min(10),
+    code: z.string().trim().regex(/^\d{6}$/, 'El código tiene 6 dígitos'),
+  }), req.body);
+  const { userId, email } = verifyChallenge(challengeId, code, 'verify_email');
+  if (userId !== req.account.id) throw new HttpError(400, 'Código no válido para esta cuenta');
+  // Si el correo cambió mientras tanto, el código confirmaba el anterior
+  if (email !== req.account.email) throw new HttpError(400, 'El correo cambió: pide un código nuevo');
+  usersRepo.update(req.account.id, { emailVerified: true });
+  audit(req, 'account.email_verified');
+  res.json(sessionInfo(usersRepo.get(req.account.id)));
+});
+
 // ---- Verificación en dos pasos por correo ----
 accountRouter.post('/otp/start', async (req, res) => {
   if (!req.account.email) throw new HttpError(400, 'Primero agrega un correo a tu perfil');

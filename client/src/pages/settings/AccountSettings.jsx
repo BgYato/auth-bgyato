@@ -48,7 +48,73 @@ function ProfileCard({ session, setSession, feedback }) {
         </Field>
         <div><button className="btn btn-primary" disabled={saving}>{saving && <Spinner />} Guardar perfil</button></div>
       </form>
+      {session.email && form.email === session.email && (
+        <EmailVerification session={session} setSession={setSession} feedback={feedback} />
+      )}
     </Card>
+  );
+}
+
+/**
+ * Las apps conectadas solo usan un correo confirmado (p. ej. Our Devices para enviar alertas).
+ * Un correo puesto por un administrador o recién cambiado queda sin confirmar hasta ingresar un código.
+ */
+function EmailVerification({ session, setSession, feedback }) {
+  const [challenge, setChallenge] = useState(null);
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const { busy, run } = useAction(feedback);
+
+  async function start() {
+    const r = await run('verify', () => api.post('/account/email/verify/start'));
+    if (r) { setChallenge(r); setCode(''); setError(''); }
+  }
+
+  async function resend() {
+    const r = await run('resend', () => api.post('/account/email/verify/resend', { challengeId: challenge.challengeId }));
+    if (r) { setChallenge(r); setError(''); feedback.toast('Código reenviado'); }
+  }
+
+  async function confirm(value = code) {
+    if (value.length !== 6) return;
+    try {
+      setSession(await api.post('/account/email/verify/confirm', { challengeId: challenge.challengeId, code: value }));
+      setChallenge(null);
+      feedback.toast('Correo confirmado');
+    } catch (err) {
+      setError(err.message);
+      setCode('');
+    }
+  }
+
+  return (
+    <div className="title-with-badge" style={{ marginTop: '0.75rem' }}>
+      {session.emailVerified ? (
+        <StatusBadge status="up" label="Correo confirmado" />
+      ) : (
+        <>
+          <StatusBadge status="paused" label="Correo sin confirmar" />
+          <button type="button" className="btn btn-sm" onClick={start} disabled={busy === 'verify'}>
+            {busy === 'verify' ? <Spinner /> : <MailCheck size={16} />} Confirmar correo
+          </button>
+          <span className="text-muted text-sm">Las apps conectadas no usan un correo sin confirmar.</span>
+        </>
+      )}
+
+      {challenge && (
+        <Modal title="Confirma tu correo" size="sm" onClose={() => setChallenge(null)}>
+          <div className="form">
+            <p className="text-muted">Ingresa el código de 6 dígitos que enviamos a <strong>{challenge.email}</strong>.</p>
+            {error && <div className="alert alert-error">{error}</div>}
+            <OtpInput value={code} onChange={setCode} onComplete={confirm} />
+            <button className="btn btn-primary btn-block" onClick={() => confirm()} disabled={code.length !== 6}>Confirmar</button>
+            <button type="button" className="btn btn-block" onClick={resend} disabled={busy === 'resend'}>
+              {busy === 'resend' && <Spinner />} Reenviar código
+            </button>
+          </div>
+        </Modal>
+      )}
+    </div>
   );
 }
 
