@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Laptop, LogOut, MailCheck, MonitorSmartphone, ShieldCheck, ShieldOff, Smartphone, Trash2 } from 'lucide-react';
+import { Copy, Download, KeyRound, Laptop, LogOut, MailCheck, MonitorSmartphone, ShieldCheck, ShieldOff, Smartphone, Trash2 } from 'lucide-react';
 import { api } from '../../api/client.js';
 import Modal from '../../components/Modal.jsx';
 import OtpInput from '../../components/OtpInput.jsx';
@@ -150,6 +150,224 @@ function TwoFactorCard({ session, setSession, feedback, policyRequired }) {
   );
 }
 
+/** Pide la contraseña antes de una acción sensible sobre la app autenticadora. */
+function PasswordModal({ title, message, confirmLabel, danger, onConfirm, onClose }) {
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+    try {
+      await onConfirm(password);
+    } catch (err) {
+      setError(err.message);
+      setLoading(false);
+    }
+  }
+
+  return (
+    <Modal
+      title={title}
+      size="sm"
+      onClose={onClose}
+      footer={(
+        <>
+          <button className="btn" onClick={onClose}>Cancelar</button>
+          <button className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} form="totp-password" disabled={loading || !password}>
+            {loading && <Spinner />} {confirmLabel}
+          </button>
+        </>
+      )}
+    >
+      <form id="totp-password" className="form" onSubmit={submit}>
+        {message && <p className="text-muted">{message}</p>}
+        {error && <div className="alert alert-error">{error}</div>}
+        <Field label="Confirma con tu contraseña">
+          <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus autoComplete="current-password" />
+        </Field>
+      </form>
+    </Modal>
+  );
+}
+
+/** Se muestran una sola vez: el servidor solo guarda su hash. */
+function RecoveryCodesModal({ codes, onClose, feedback }) {
+  const text = codes.join('\n');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      feedback.toast('Códigos copiados');
+    } catch {
+      feedback.toast('No se pudo copiar: selecciónalos y cópialos a mano', 'error');
+    }
+  }
+  function download() {
+    const blob = new Blob([`Códigos de recuperación de tu Cuenta bgyato\nCada uno sirve una sola vez.\n\n${text}\n`], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement('a'), { href: url, download: 'codigos-recuperacion-bgyato.txt' });
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+  return (
+    <Modal
+      title="Guarda tus códigos de recuperación"
+      size="sm"
+      onClose={onClose}
+      footer={<button className="btn btn-primary" onClick={onClose}>Ya los guardé</button>}
+    >
+      <div className="form">
+        <p className="text-muted">
+          Si pierdes el teléfono, entra con uno de estos códigos. Cada uno sirve <strong>una sola vez</strong> y
+          {' '}<strong>no volverás a verlos</strong>: guárdalos en un gestor de contraseñas o imprímelos.
+        </p>
+        <ul className="recovery-codes">{codes.map((c) => <li key={c}><code>{c}</code></li>)}</ul>
+        <div className="btn-row">
+          <button className="btn btn-sm" onClick={copy}><Copy size={14} /> Copiar</button>
+          <button className="btn btn-sm" onClick={download}><Download size={14} /> Descargar .txt</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** Alta guiada: contraseña → QR y clave → primer código → códigos de recuperación. */
+function TotpSetupModal({ onDone, onClose }) {
+  const [setup, setSetup] = useState(null);
+  const [code, setCode] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  if (!setup) {
+    return (
+      <PasswordModal
+        title="Configurar app autenticadora"
+        message="Necesitas una app como Google Authenticator, Microsoft Authenticator, Aegis o 1Password."
+        confirmLabel="Continuar"
+        onConfirm={async (password) => setSetup(await api.post('/account/totp/setup', { password }))}
+        onClose={onClose}
+      />
+    );
+  }
+
+  async function confirm(value = code) {
+    if (value.length !== 6 || loading) return;
+    setError('');
+    setLoading(true);
+    try {
+      onDone(await api.post('/account/totp/confirm', { code: value }));
+    } catch (err) {
+      setError(err.message);
+      setCode('');
+      setLoading(false);
+    }
+  }
+
+  return (
+    <Modal title="Escanea el código QR" size="sm" onClose={onClose}>
+      <div className="form">
+        <p className="text-muted">En tu app autenticadora, agrega una cuenta y escanea este código.</p>
+        <img className="totp-qr" alt="Código QR para la app autenticadora" src={`data:image/svg+xml;utf8,${encodeURIComponent(setup.qrSvg)}`} />
+        <details className="text-sm">
+          <summary className="text-muted">¿No puedes escanearlo? Escribe la clave a mano</summary>
+          <code className="totp-secret">{setup.secret.match(/.{1,4}/g).join(' ')}</code>
+          <p className="text-muted">Tipo: basada en el tiempo · 6 dígitos · 30 segundos.</p>
+        </details>
+        <p className="text-muted">Luego escribe el código de 6 dígitos que muestra la app:</p>
+        {error && <div className="alert alert-error">{error}</div>}
+        <OtpInput value={code} onChange={setCode} onComplete={confirm} disabled={loading} autoFocus={false} />
+        <button className="btn btn-primary btn-block" onClick={() => confirm()} disabled={loading || code.length !== 6}>
+          {loading && <Spinner />} Activar
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function AuthenticatorCard({ session, setSession, feedback }) {
+  const [info, setInfo] = useState(null);
+  const [modal, setModal] = useState(null); // 'setup' | 'disable' | 'regenerate'
+  const [codes, setCodes] = useState(null);
+
+  const load = () => api.get('/account/totp').then(setInfo).catch(() => setInfo({ enabled: false, recoveryCodesLeft: 0 }));
+  useEffect(() => { load(); }, [session.totpEnabled]);
+
+  const enabled = session.totpEnabled;
+  const left = info?.recoveryCodesLeft ?? 0;
+
+  return (
+    <Card title="App autenticadora">
+      <div className="twofa">
+        <div className={`twofa-icon ${enabled ? 'on' : ''}`}>{enabled ? <ShieldCheck size={22} /> : <Smartphone size={22} />}</div>
+        <div className="min-w-0">
+          <div className="title-with-badge">
+            <strong>Código de una app en tu teléfono</strong>
+            {enabled ? <StatusBadge status="up" label="Activa" /> : <StatusBadge status="paused" label="Inactiva" />}
+          </div>
+          <p className="text-muted text-sm">
+            {enabled
+              ? <>Activa desde {formatDateTime(session.totpEnabledAt)}. Tiene prioridad sobre el código por correo, que queda como alternativa si no tienes el teléfono.</>
+              : 'Funciona sin internet ni correo: más seguro que el código por correo y no depende de que el correo llegue.'}
+          </p>
+          {enabled && info && (
+            <p className={`text-sm ${left <= 3 ? 'text-danger' : 'text-muted'}`}>
+              <KeyRound size={13} /> {left} código(s) de recuperación sin usar{left <= 3 ? ': genera nuevos' : ''}.
+            </p>
+          )}
+        </div>
+        <div className="btn-col">
+          {enabled ? (
+            <>
+              <button className="btn btn-sm" onClick={() => setModal('regenerate')}>Nuevos códigos</button>
+              <button className="btn btn-sm btn-danger-ghost" onClick={() => setModal('disable')}>Desactivar</button>
+            </>
+          ) : (
+            <button className="btn btn-primary" onClick={() => setModal('setup')}><Smartphone size={16} /> Configurar</button>
+          )}
+        </div>
+      </div>
+
+      {modal === 'setup' && (
+        <TotpSetupModal
+          onClose={() => setModal(null)}
+          onDone={({ session: fresh, recoveryCodes }) => { setModal(null); setSession(fresh); setCodes(recoveryCodes); feedback.toast('App autenticadora activada'); }}
+        />
+      )}
+      {modal === 'regenerate' && (
+        <PasswordModal
+          title="Generar códigos nuevos"
+          message="Los códigos de recuperación anteriores dejarán de funcionar."
+          confirmLabel="Generar"
+          onClose={() => setModal(null)}
+          onConfirm={async (password) => {
+            const r = await api.post('/account/totp/recovery-codes', { password });
+            setModal(null);
+            setCodes(r.recoveryCodes);
+            load();
+          }}
+        />
+      )}
+      {modal === 'disable' && (
+        <PasswordModal
+          title="Desactivar app autenticadora"
+          message="Se borrarán también tus códigos de recuperación."
+          confirmLabel="Desactivar"
+          danger
+          onClose={() => setModal(null)}
+          onConfirm={async (password) => {
+            setSession(await api.post('/account/totp/disable', { password }));
+            setModal(null);
+            feedback.toast('App autenticadora desactivada');
+          }}
+        />
+      )}
+      {codes && <RecoveryCodesModal codes={codes} feedback={feedback} onClose={() => { setCodes(null); load(); }} />}
+    </Card>
+  );
+}
+
 /** Navegadores donde la cuenta ha iniciado sesión (alertas de dispositivo nuevo). */
 function KnownDevicesCard({ feedback }) {
   const [devices, setDevices] = useState(null);
@@ -205,7 +423,7 @@ function TrustedDevicesCard({ session, feedback }) {
   async function remove(d) {
     const ok = await feedback.confirm({
       title: 'Quitar dispositivo',
-      message: `${d.name}${d.current ? ' (este dispositivo)' : ''} volverá a pedir el código por correo al iniciar sesión.`,
+      message: `${d.name}${d.current ? ' (este dispositivo)' : ''} volverá a pedir el código de verificación al iniciar sesión.`,
       confirmLabel: 'Quitar',
     });
     if (!ok) return;
@@ -214,7 +432,7 @@ function TrustedDevicesCard({ session, feedback }) {
   }
 
   async function removeAll() {
-    const ok = await feedback.confirm({ title: 'Quitar todos', message: 'Todos tus dispositivos volverán a pedir el código por correo.', confirmLabel: 'Quitar todos', danger: true });
+    const ok = await feedback.confirm({ title: 'Quitar todos', message: 'Todos tus dispositivos volverán a pedir el código de verificación.', confirmLabel: 'Quitar todos', danger: true });
     if (!ok) return;
     const r = await run('all', () => api.del('/account/devices'), 'Dispositivos eliminados');
     if (r) setData(r);
@@ -231,8 +449,8 @@ function TrustedDevicesCard({ session, feedback }) {
       {!data ? <div className="card-body"><Spinner /></div> : (
         <>
           <p className="text-muted text-sm card-note">
-            {!session.otpEnabled && !data.devices.length
-              ? 'Cuando la verificación por correo esté activa, podrás marcar navegadores como de confianza al ingresar el código.'
+            {!session.otpEnabled && !session.totpEnabled && !data.devices.length
+              ? 'Cuando actives la verificación en dos pasos, podrás marcar navegadores como de confianza al ingresar el código.'
               : data.trustDays
                 ? `En estos navegadores solo se pide la contraseña durante ${data.trustDays} días desde que los marcaste. Cambiar la contraseña los elimina todos.`
                 : 'Los dispositivos de confianza están desactivados por el administrador.'}
@@ -283,6 +501,7 @@ export default function AccountSettings({ session, setSession, feedback, policyR
     <div className="settings-grid">
       <ProfileCard session={session} setSession={setSession} feedback={feedback} />
       <TwoFactorCard session={session} setSession={setSession} feedback={feedback} policyRequired={policyRequired} />
+      <AuthenticatorCard session={session} setSession={setSession} feedback={feedback} />
       <Card title="Contraseña">
         <p className="text-muted text-sm">Último cambio: {formatDateTime(session.passwordChangedAt)}. Al cambiarla se cierran tus demás sesiones.</p>
         <PasswordForm onDone={(s) => { setSession(s); feedback.toast('Contraseña actualizada'); }} />

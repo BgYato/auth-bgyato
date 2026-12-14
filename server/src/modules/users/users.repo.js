@@ -45,6 +45,8 @@ export const publicUser = (u) => u && ({
   emailVerified: u.emailVerified,
   role: u.role,
   otpEnabled: u.otpEnabled,
+  totpEnabled: Boolean(u.totpEnabledAt && u.totpSecretEnc),
+  totpEnabledAt: u.totpEnabledAt ?? null,
   active: u.active,
   mustChangePassword: u.mustChangePassword,
   lastLoginAt: u.lastLoginAt,

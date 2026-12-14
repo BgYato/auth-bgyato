@@ -2,6 +2,7 @@ import readline from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { db, transaction } from '../src/db/index.js';
 import { audit } from '../src/modules/audit/audit.js';
+import { hasTotp, mfaRepo } from '../src/modules/auth/mfa.js';
 import { backchannelLogout } from '../src/modules/identity/backchannel.js';
 import { hashPassword, passwordSchema, usersRepo } from '../src/modules/users/users.repo.js';
 
@@ -77,9 +78,13 @@ async function main() {
 
   const passwordHash = await hashPassword(password);
   transaction(() => usersRepo.setPassword(user.id, passwordHash, false));
-  audit(null, 'user.password_reset', user.username, 'Recuperación local del superadministrador');
+  // Si se perdió también el teléfono, la app autenticadora bloquearía la entrada: se quita.
+  const hadTotp = hasTotp(user);
+  if (hadTotp) mfaRepo.disable(user.id);
+  audit(null, 'user.password_reset', user.username, `Recuperación local del superadministrador${hadTotp ? ' (app autenticadora quitada)' : ''}`);
   await backchannelLogout(user.id, { reason: 'recuperación local de contraseña' });
   stdout.write(`Contraseña restablecida para ${user.username}; sesiones y dispositivos de confianza invalidados.\n`);
+  if (hadTotp) stdout.write('También se quitó la app autenticadora: vuelve a activarla desde tu cuenta.\n');
 }
 
 main()

@@ -7,6 +7,10 @@ import { devicesRepo, trustDays } from '../auth/devices.js';
 import { accountChangeAlert, knownDevices } from '../auth/alerts.js';
 import { backchannelLogout } from '../identity/backchannel.js';
 import { resendChallenge, startChallenge, verifyChallenge } from '../auth/otp.js';
+import { hasTotp, mfaRepo, recoveryCodesLeft } from '../auth/mfa.js';
+import { otpauthUri } from '../auth/totp.js';
+import { qrSvg } from '../../lib/qrsvg.js';
+import { appSettings } from '../settings/settings.js';
 import { emailSchema, hashPassword, passwordSchema, publicUser, usersRepo, verifyPassword } from './users.repo.js';
 
 /** Gestión de la cuenta propia (cualquier rol). */
@@ -79,6 +83,62 @@ accountRouter.post('/otp/disable', async (req, res) => {
   accountChangeAlert(req.account, 'otp_disabled', { req });
   audit(req, 'account.otp_disabled');
   res.json(sessionInfo(usersRepo.get(req.account.id)));
+});
+
+// ---- App autenticadora (TOTP) ----
+async function checkPassword(req, password) {
+  if (!(await verifyPassword(password, req.account.passwordHash))) {
+    throw new HttpError(400, 'Contraseña incorrecta', { password: 'Incorrecta' });
+  }
+}
+const passwordBody = z.object({ password: z.string().min(1, 'Requerido') });
+
+accountRouter.get('/totp', (req, res) => {
+  res.json({
+    enabled: hasTotp(req.account),
+    enabledAt: req.account.totpEnabledAt ?? null,
+    recoveryCodesLeft: hasTotp(req.account) ? recoveryCodesLeft(req.account.id) : 0,
+  });
+});
+
+/** Paso 1: genera el secreto y el QR. Pide la contraseña para que una sesión robada no pueda enrolar otro teléfono. */
+accountRouter.post('/totp/setup', async (req, res) => {
+  const { password } = validate(passwordBody, req.body);
+  await checkPassword(req, password);
+  if (hasTotp(req.account)) throw new HttpError(400, 'La app autenticadora ya está activa. Desactívala primero para cambiar de teléfono.');
+  const secret = mfaRepo.startSetup(req.account.id);
+  const uri = otpauthUri({ issuer: appSettings.name(), account: req.account.email || req.account.username, secret });
+  res.json({ secret, otpauthUri: uri, qrSvg: qrSvg(uri) });
+});
+
+/** Paso 2: el primer código confirma que el teléfono quedó bien configurado. */
+accountRouter.post('/totp/confirm', (req, res) => {
+  const { code } = validate(z.object({ code: z.string().trim().regex(/^\d{6}$/, 'El código tiene 6 dígitos') }), req.body);
+  const recoveryCodes = mfaRepo.confirmSetup(req.account, code);
+  const fresh = usersRepo.get(req.account.id);
+  accountChangeAlert(fresh, 'totp_enabled', { req });
+  audit(req, 'account.totp_enabled');
+  res.json({ session: sessionInfo(fresh), recoveryCodes });
+});
+
+accountRouter.post('/totp/disable', async (req, res) => {
+  const { password } = validate(passwordBody, req.body);
+  await checkPassword(req, password);
+  if (!hasTotp(req.account)) throw new HttpError(400, 'La app autenticadora no está activa');
+  mfaRepo.disable(req.account.id);
+  accountChangeAlert(req.account, 'totp_disabled', { req });
+  audit(req, 'account.totp_disabled');
+  res.json(sessionInfo(usersRepo.get(req.account.id)));
+});
+
+/** Códigos nuevos: los anteriores dejan de servir. */
+accountRouter.post('/totp/recovery-codes', async (req, res) => {
+  const { password } = validate(passwordBody, req.body);
+  await checkPassword(req, password);
+  if (!hasTotp(req.account)) throw new HttpError(400, 'La app autenticadora no está activa');
+  const recoveryCodes = mfaRepo.regenerateRecoveryCodes(req.account.id);
+  audit(req, 'account.recovery_codes_regenerated');
+  res.json({ recoveryCodes });
 });
 
 accountRouter.post('/sessions/revoke', async (req, res) => {
