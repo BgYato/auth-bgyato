@@ -4,6 +4,8 @@ Proveedor de identidad (**OpenID Connect**) para todos mis proyectos: una sola c
 por persona para entrar a *Our Devices*, *Our Projects*, el *Panel de control* y lo que venga.
 
 - Login con contraseña + **código por correo** (verificación en dos pasos opcional u obligatoria).
+- **App autenticadora (TOTP):** Google/Microsoft Authenticator, Aegis, 1Password… con **códigos de
+  recuperación** de un solo uso. Tiene prioridad sobre el código por correo, que queda como alternativa.
 - **Dispositivos de confianza:** al ingresar el código puedes marcar el navegador y durante N días
   solo se pide la contraseña (configurable en *Seguridad y registro*; 0 = desactivado).
 - **Registro público** de cuentas con verificación del correo, y **recuperación de contraseña**.
@@ -52,12 +54,13 @@ npm run dev               # API en :3002 · interfaz en http://localhost:5174
 | `npm run create-app -- --name "Our Devices" --redirect https://devices.bgyato.com/auth/callback [--logout URL] [--home URL] [--access all\|restricted] [--roles admin,operador] [--role operador] [--registration] [--public]` | registrar una app desde la terminal (imprime `client_id` y secreto) |
 | `npm run import-panel -- ../panel-servicios/server/data/panel.db` | importar usuarios/apps de la versión anterior del panel (solo lectura) |
 | `npm run recover-superadmin` | restablecer localmente la contraseña de un superadministrador activo sin usar su correo |
+| `npm test` (en `server/`) | pruebas: TOTP (vectores del RFC 6238), cifrado de secretos y el login con app autenticadora de punta a punta |
 
 ### Recuperar un superadministrador sin acceso al correo
 
 Este procedimiento requiere acceso a la máquina que ejecuta Docker. No borra usuarios ni aplicaciones:
-restablece la contraseña de una cuenta superadministradora activa, invalida sus sesiones y elimina sus
-dispositivos de confianza. Hazlo solo en tu propia instalación y conserva el volumen de datos.
+restablece la contraseña de una cuenta superadministradora activa, invalida sus sesiones, elimina sus
+dispositivos de confianza y quita su app autenticadora (por si también se perdió el teléfono). Hazlo solo en tu propia instalación y conserva el volumen de datos.
 
 Con el contenedor iniciado, desde PowerShell en la carpeta del proyecto:
 
@@ -207,4 +210,12 @@ configura `auth.bgyato.com` → `HTTP` → `auth-bgyato:3002`.
   y se eliminan al cambiar/restablecer la contraseña, al desactivar al usuario o con "Cerrar sesiones" desde Usuarios.
   Cada usuario los ve y los quita en *Perfil y seguridad*. La contraseña se sigue pidiendo siempre.
 - Tokens RS256 de 1 h, PKCE obligatorio en clientes públicos, URLs de retorno exactas (https o localhost).
-- `DISABLE_OTP=true` en `.env` desactiva la verificación por correo (emergencia).
+- App autenticadora (TOTP, RFC 6238: SHA-1, 6 dígitos, 30 s, tolerancia de ±30 s):
+  - El secreto se guarda cifrado (AES-256-GCM, clave derivada de `JWT_SECRET`; si cambias
+    `JWT_SECRET`, cada usuario debe entrar con un código de recuperación o por correo y volver a configurarla).
+  - Configurarla, desactivarla o generar códigos nuevos pide la contraseña; un código ya aceptado no se acepta otra vez.
+  - 10 códigos de recuperación de un solo uso (solo su hash en la BD); usar uno avisa por correo.
+  - Entre la contraseña y el código, el navegador solo recibe un token de 5 min firmado con otra clave: no sirve como sesión.
+  - Límite de intentos por IP y por cuenta. Un superadministrador puede quitarla a un usuario desde *Usuarios*.
+- `DISABLE_OTP=true` en `.env` desactiva la verificación por correo (emergencia). No afecta a la app autenticadora:
+  para eso están los códigos de recuperación o `npm run recover-superadmin`.

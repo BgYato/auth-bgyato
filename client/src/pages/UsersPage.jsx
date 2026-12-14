@@ -181,6 +181,16 @@ export default function UsersPage() {
     if (ok) run('revoke', () => api.post(`/users/${u.id}/revoke-sessions`), 'Sesiones cerradas');
   }
 
+  async function resetTotp(u) {
+    const ok = await feedback.confirm({
+      title: 'Quitar app autenticadora',
+      message: `${u.username} podrá entrar sin el código de su app (con contraseña, y código por correo si lo tiene activo). Úsalo solo si perdió su teléfono y sus códigos de recuperación. Se le avisará por correo.`,
+      confirmLabel: 'Quitar',
+      danger: true,
+    });
+    if (ok && await run(`totp-${u.id}`, () => api.post(`/users/${u.id}/totp/reset`), 'App autenticadora quitada')) reload();
+  }
+
   if (loading && !data) return <Loading />;
   if (error && !data) return <ErrorState error={error} onRetry={reload} />;
 
@@ -233,7 +243,9 @@ export default function UsersPage() {
                       ) : <span className="text-muted text-sm">—</span>}
                     </td>
                     <td className="hide-md">
-                      {u.otpEnabled ? <StatusBadge status="up" label="Código por correo" /> : <StatusBadge status="paused" label="Solo contraseña" />}
+                      {u.totpEnabled ? <StatusBadge status="up" label="App autenticadora" />
+                        : u.otpEnabled ? <StatusBadge status="up" label="Código por correo" /> : <StatusBadge status="paused" label="Solo contraseña" />}
+                      {u.totpEnabled && <div><button className="link-btn text-sm" onClick={() => resetTotp(u)}>Quitar app autenticadora</button></div>}
                       {u.mustChangePassword && <div className="text-sm text-muted">Debe cambiar contraseña</div>}
                     </td>
                     <td className="hide-sm text-sm text-muted">{u.lastLoginAt ? timeAgo(u.lastLoginAt) : 'Nunca'}</td>

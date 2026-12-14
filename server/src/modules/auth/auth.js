@@ -13,6 +13,7 @@ import { isTrustedDevice, trustDays, trustDevice } from './devices.js';
 import { accountChangeAlert, clearFailedLogins, recordFailedLogin, trackLoginDevice } from './alerts.js';
 import { backchannelLogout } from '../identity/backchannel.js';
 import { resendChallenge, startChallenge, verifyChallenge } from './otp.js';
+import { hasTotp, issueMfaToken, mfaRepo, readMfaToken } from './mfa.js';
 
 const COOKIE_NAME = config.sessionCookie;
 const secret = new TextEncoder().encode(config.jwtSecret);
@@ -64,6 +65,7 @@ export async function getSessionUser(req) {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, secret);
+    if (payload.purpose || payload.aud) return null; // solo tokens de sesión, nunca otros JWT
     const user = usersRepo.get(Number(payload.sub));
     if (!user || !user.active || user.sessionVersion !== payload.ver) return null;
     return { user, authTime: payload.iat };
@@ -106,6 +108,9 @@ export function sessionInfo(user) {
     publicUrl: appSettings.publicUrl(),
   };
 }
+
+/** Alternativa a la app autenticadora: código al correo, si es un correo confirmado. */
+const emailFallback = (user) => !config.disableOtp && Boolean(user.email) && Boolean(user.emailVerified);
 
 const needsOtp = (user) => !config.disableOtp && Boolean(user.email) && (user.otpEnabled || appSettings.requireOtp());
 
@@ -155,6 +160,15 @@ authRouter.post('/login', async (req, res) => {
   }
   attempts.delete(key);
 
+  // La app autenticadora tiene prioridad sobre el código por correo.
+  if (hasTotp(user)) {
+    if (isTrustedDevice(req, user)) return completeLogin(req, res, user, 'dispositivo de confianza');
+    audit(req, 'auth.mfa_required', user.username);
+    return res.json({
+      mfaRequired: true, method: 'totp', mfaToken: await issueMfaToken(user), emailFallback: emailFallback(user), trustDays: trustDays(),
+    });
+  }
+
   if (needsOtp(user)) {
     if (isTrustedDevice(req, user)) return completeLogin(req, res, user, 'dispositivo de confianza');
     const challenge = await startChallenge({ user, email: user.email, purpose: 'login' });
@@ -192,6 +206,49 @@ authRouter.post('/otp/verify', async (req, res) => {
 authRouter.post('/otp/resend', async (req, res) => {
   const { challengeId } = validate(z.object({ challengeId: z.string().min(10) }), req.body);
   res.json(await resendChallenge(challengeId, 'login', usersRepo.get));
+});
+
+// ---------------- App autenticadora (TOTP) ----------------
+authRouter.post('/mfa/verify', async (req, res) => {
+  const ipKey = `mfa:${clientIp(req)}`;
+  checkRateLimit(ipKey);
+  const data = validate(z.object({
+    mfaToken: z.string().min(10),
+    code: z.string().trim().min(6, 'Escribe el código').max(32),
+    trustDevice: z.boolean().default(false),
+  }), req.body);
+  const user = await readMfaToken(data.mfaToken, usersRepo.get);
+  if (!hasTotp(user)) throw new HttpError(400, 'La verificación venció. Vuelve a iniciar sesión.');
+  // También por cuenta: adivinar el código desde muchas IPs no da más intentos.
+  const userKey = `mfa-user:${user.id}`;
+  checkRateLimit(userKey);
+
+  const method = mfaRepo.verify(user, data.code);
+  if (!method) {
+    registerFailure(ipKey);
+    registerFailure(userKey);
+    recordFailedLogin(user, req);
+    audit(req, 'auth.mfa_failed', user.username);
+    throw new HttpError(400, 'Código incorrecto', { code: 'Código incorrecto' });
+  }
+  attempts.delete(ipKey);
+  attempts.delete(userKey);
+  if (method === 'recovery') accountChangeAlert(user, 'recovery_code_used', { req });
+  if (data.trustDevice && trustDevice(req, res, user)) audit(req, 'auth.device_trusted', user.username, `${trustDays()} días`);
+  await completeLogin(req, res, user, method === 'recovery' ? 'con código de recuperación' : 'con app autenticadora');
+});
+
+/** Sin el teléfono a mano: código al correo confirmado, por el flujo de /otp/verify. */
+authRouter.post('/mfa/email', async (req, res) => {
+  const key = `mfa-email:${clientIp(req)}`;
+  checkRateLimit(key);
+  registerFailure(key); // antispam: cuenta cada envío
+  const { mfaToken } = validate(z.object({ mfaToken: z.string().min(10) }), req.body);
+  const user = await readMfaToken(mfaToken, usersRepo.get);
+  if (!emailFallback(user)) throw new HttpError(400, 'Tu cuenta no tiene un correo confirmado para recibir el código');
+  const challenge = await startChallenge({ user, email: user.email, purpose: 'login' });
+  audit(req, 'auth.otp_sent', user.username, 'alternativa a la app autenticadora');
+  res.json({ otpRequired: true, ...challenge, trustDays: trustDays() });
 });
 
 // ---------------- Registro público ----------------

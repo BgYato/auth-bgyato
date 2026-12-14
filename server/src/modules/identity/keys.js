@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { config } from '../../config.js';
 import { db } from '../../db/index.js';
+import { decrypt as open, encrypt as seal } from '../../lib/secretbox.js';
 import { logger } from '../../lib/logger.js';
 
 const log = logger('identity');
@@ -11,21 +11,9 @@ const ALG = 'RS256';
  * La privada se guarda cifrada (AES-256-GCM) con una clave derivada de JWT_SECRET;
  * la pública se publica en /oauth/jwks para que las apps verifiquen los tokens.
  */
-const encKey = () => crypto.createHash('sha256').update(`panel-signing-key:${config.jwtSecret}`).digest();
-
-function encrypt(plain) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', encKey(), iv);
-  const data = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
-  return [iv, cipher.getAuthTag(), data].map((b) => b.toString('base64')).join('.');
-}
-
-function decrypt(payload) {
-  const [iv, tag, data] = payload.split('.').map((s) => Buffer.from(s, 'base64'));
-  const decipher = crypto.createDecipheriv('aes-256-gcm', encKey(), iv);
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-}
+const KEY_LABEL = 'panel-signing-key';
+const encrypt = (plain) => seal(KEY_LABEL, plain);
+const decrypt = (payload) => open(KEY_LABEL, payload);
 
 function generate() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });

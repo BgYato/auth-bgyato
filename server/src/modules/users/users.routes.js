@@ -4,6 +4,7 @@ import { HttpError, notFound, parseId, validate } from '../../lib/http.js';
 import { audit } from '../audit/audit.js';
 import { devicesRepo } from '../auth/devices.js';
 import { accountChangeAlert } from '../auth/alerts.js';
+import { hasTotp, mfaRepo } from '../auth/mfa.js';
 import { backchannelLogout } from '../identity/backchannel.js';
 import { appsRepo, assertRoleForApp, roleSchema } from '../identity/apps.repo.js';
 import { emailSchema, hashPassword, passwordSchema, publicUser, usernameSchema, usersRepo } from './users.repo.js';
@@ -114,6 +115,16 @@ usersRouter.post('/:id/reset-password', async (req, res) => {
   accountChangeAlert(target, 'password_reset_admin');
   audit(req, 'user.password_reset', target.username);
   res.json(withApps(usersRepo.get(id)));
+});
+
+/** Para quien perdió el teléfono y sus códigos de recuperación. */
+usersRouter.post('/:id/totp/reset', (req, res) => {
+  const target = getOr404(parseId(req.params.id));
+  if (!hasTotp(target)) throw new HttpError(400, 'Este usuario no tiene app autenticadora');
+  mfaRepo.disable(target.id);
+  accountChangeAlert(target, 'totp_reset_admin');
+  audit(req, 'user.totp_reset', target.username);
+  res.json(withApps(usersRepo.get(target.id)));
 });
 
 usersRouter.post('/:id/revoke-sessions', (req, res) => {

@@ -108,6 +108,10 @@ const CHANGES = {
   password_reset: { subject: 'Tu contraseña se restableció', title: 'Contraseña restablecida', text: 'La contraseña de tu cuenta se restableció con un código enviado a tu correo.' },
   password_reset_admin: { subject: 'Un administrador restableció tu contraseña', title: 'Contraseña restablecida', text: 'Un administrador restableció la contraseña de tu cuenta.' },
   email_changed: { subject: 'El correo de tu cuenta cambió', title: 'Correo actualizado', text: 'El correo de tu cuenta se cambió por otro. A partir de ahora los avisos llegarán a la nueva dirección.' },
+  totp_enabled: { subject: 'Activaste la app autenticadora', title: 'App autenticadora activada', text: 'Desde ahora, al iniciar sesión se te pedirá el código de tu app autenticadora. Guarda tus códigos de recuperación en un lugar seguro.' },
+  totp_disabled: { subject: 'Se desactivó la app autenticadora', title: 'App autenticadora desactivada', text: 'Se desactivó la verificación con app autenticadora en tu cuenta y se borraron sus códigos de recuperación.' },
+  totp_reset_admin: { subject: 'Un administrador quitó tu app autenticadora', title: 'App autenticadora quitada', text: 'Un administrador desactivó la verificación con app autenticadora de tu cuenta. Puedes volver a activarla desde tu cuenta.' },
+  recovery_code_used: { subject: 'Se usó un código de recuperación', title: 'Código de recuperación usado', text: 'Se inició sesión con uno de tus códigos de recuperación (cada uno sirve una sola vez). Si te quedan pocos, genera nuevos desde tu cuenta.' },
   otp_disabled: { subject: 'Se desactivó la verificación en dos pasos', title: 'Verificación en dos pasos desactivada', text: 'Se desactivó la verificación por código en tu cuenta: ahora basta la contraseña para entrar.' },
 };
 

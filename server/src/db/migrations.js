@@ -195,4 +195,27 @@ export const migrations = [
       CREATE INDEX idx_known_devices_user ON known_devices(user_id);
     `,
   },
+  {
+    version: 6,
+    name: 'verificación con app autenticadora (TOTP) y códigos de recuperación',
+    sql: `
+      -- Secreto TOTP cifrado (lib/secretbox.js). pending: alta sin confirmar todavía.
+      ALTER TABLE users ADD COLUMN totp_secret_enc TEXT;
+      ALTER TABLE users ADD COLUMN totp_enabled_at INTEGER;
+      -- Último periodo de 30 s aceptado: un mismo código no sirve dos veces.
+      ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE users ADD COLUMN totp_pending_enc TEXT;
+      ALTER TABLE users ADD COLUMN totp_pending_at INTEGER;
+
+      -- Códigos de un solo uso para entrar si se pierde el teléfono (solo su hash).
+      CREATE TABLE recovery_codes (
+        id          INTEGER PRIMARY KEY,
+        user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        code_hash   TEXT    NOT NULL,
+        used_at     INTEGER,
+        created_at  INTEGER NOT NULL
+      );
+      CREATE INDEX idx_recovery_codes_user ON recovery_codes(user_id);
+    `,
+  },
 ];
