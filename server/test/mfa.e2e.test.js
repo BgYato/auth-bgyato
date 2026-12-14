@@ -27,26 +27,32 @@ before(async () => {
   server = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/index.js'], {
     cwd: path.resolve(import.meta.dirname, '..'),
     env: {
-      PATH: process.env.PATH, PORT: String(port), DB_FILE: path.join(dir, 'auth.db'), JWT_SECRET: 'e2e-secret',
+      ...process.env, NODE_ENV: 'test', PORT: String(port), DB_FILE: path.join(dir, 'auth.db'), JWT_SECRET: 'e2e-secret',
       SUPERADMIN_USER: 'admin', SUPERADMIN_PASSWORD: PASSWORD, PUBLIC_URL: base, TZ: 'UTC',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let logs = '';
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`El servidor no arrancó:\n${logs}`)), 10_000);
+    const timer = setTimeout(() => reject(new Error(`El servidor no arrancó:\n${logs}`)), 30_000);
     const onData = (chunk) => {
       logs += chunk;
       if (logs.includes('Escuchando')) { clearTimeout(timer); resolve(); }
     };
     server.stdout.on('data', onData);
     server.stderr.on('data', onData);
+    server.on('error', reject);
     server.on('exit', (code) => reject(new Error(`El servidor terminó (${code}):\n${logs}`)));
   });
 });
 
-after(() => {
-  server?.kill();
+after(async () => {
+  if (server && server.exitCode === null && server.signalCode === null) {
+    await new Promise((resolve) => {
+      server.once('exit', resolve);
+      server.kill();
+    });
+  }
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
