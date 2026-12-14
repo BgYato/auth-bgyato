@@ -175,6 +175,8 @@ oidcRouter.get('/oauth/authorize', async (req, res) => {
   if (!access.allowed) {
     req.user = user.username;
     audit(req, 'oauth.denied', app.name);
+    // prompt=none (inicio silencioso de la app): sin pantallas, se devuelve el error a la app.
+    if (q.prompt === 'none') return back({ error: 'access_denied', error_description: `Tu cuenta no tiene acceso a ${app.name}.` });
     if (framed) {
       return framedNotice(res, 403, { title: 'Sin acceso', message: `Tu cuenta no tiene acceso a ${app.name}. Pide acceso al administrador.` });
     }

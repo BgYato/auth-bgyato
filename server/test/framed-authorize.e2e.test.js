@@ -79,3 +79,24 @@ test('sin iframe todo sigue igual: login normal y X-Frame-Options DENY', async (
   assert.match(res.headers.get('location'), /^\/login\?continue=/);
   assert.equal(res.headers.get('x-frame-options'), 'DENY');
 });
+
+test('prompt=none (inicio silencioso): sin sesión o sin acceso, vuelve a la app con el error y sin pantallas', async () => {
+  const silent = (app, withCookie) => fetch(`${srv.base}/oauth/authorize?${new URLSearchParams({
+    response_type: 'code', client_id: app.clientId, redirect_uri: REDIRECT, scope: 'openid', state: 's', prompt: 'none',
+  })}`, { headers: withCookie ? { Cookie: withCookie } : {}, redirect: 'manual' });
+
+  const anonymous = new URL((await silent(embedded)).headers.get('location'));
+  assert.equal(anonymous.origin + anonymous.pathname, REDIRECT);
+  assert.equal(anonymous.searchParams.get('error'), 'login_required');
+
+  const adminCookie = cookie;
+  cookie = '';
+  await api('POST', '/api/auth/login', { username: 'normal', password: PASSWORD });
+  const denied = new URL((await silent(restricted, cookie)).headers.get('location'));
+  cookie = adminCookie;
+  assert.equal(denied.origin + denied.pathname, REDIRECT);
+  assert.equal(denied.searchParams.get('error'), 'access_denied');
+
+  const ok = new URL((await silent(embedded, cookie)).headers.get('location'));
+  assert.ok(ok.searchParams.get('code'));
+});
